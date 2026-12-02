@@ -11,6 +11,7 @@ const (
 	CompositorUnknown Compositor = iota
 	CompositorHyprland
 	CompositorMango
+	CompositorNiri
 )
 
 func (c Compositor) String() string {
@@ -19,6 +20,8 @@ func (c Compositor) String() string {
 		return "hyprland"
 	case CompositorMango:
 		return "mango"
+	case CompositorNiri:
+		return "niri"
 	default:
 		return "unknown"
 	}
@@ -30,6 +33,11 @@ func DetectCompositor() Compositor {
 	// Check for Hyprland first via its instance signature
 	if sig := os.Getenv("HYPRLAND_INSTANCE_SIGNATURE"); sig != "" {
 		return CompositorHyprland
+	}
+
+	// Check for niri via its IPC socket path
+	if sock := os.Getenv("NIRI_SOCKET"); sock != "" {
+		return CompositorNiri
 	}
 
 	// Check for Mango WC by looking for the mmsg tool

@@ -13,7 +13,7 @@
       in {
         packages.default = pkgs.buildGoModule {
           pname = "system-info-provider";
-          version = "0.10.1";
+          version = "0.11.0";
 
           # Path to your main.go or module root
           src = ./.;

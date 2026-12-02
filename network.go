@@ -252,13 +252,66 @@ func isConnected(iface string) bool {
 	return strings.TrimSpace(string(data)) == "up"
 }
 
+// defaultRouteInterface returns the name of the interface carrying the IPv4
+// default route with the lowest metric, i.e. the one the kernel actually uses
+// for outbound traffic. VPN and virtual interfaces are skipped since VPNs are
+// reported separately. Returns "" if no suitable default route exists.
+func defaultRouteInterface() string {
+	data, err := os.ReadFile("/proc/net/route")
+	if err != nil {
+		return ""
+	}
+
+	const rtfUp = 0x1
+	best := ""
+	bestMetric := -1
+	// Columns: Iface Destination Gateway Flags RefCnt Use Metric Mask ...
+	for _, line := range strings.Split(string(data), "\n")[1:] {
+		fields := strings.Fields(line)
+		if len(fields) < 8 || fields[1] != "00000000" || fields[7] != "00000000" {
+			continue
+		}
+		var flags, metric int
+		if _, err := fmt.Sscanf(fields[3], "%x", &flags); err != nil || flags&rtfUp == 0 {
+			continue
+		}
+		if _, err := fmt.Sscanf(fields[6], "%d", &metric); err != nil {
+			continue
+		}
+		name := fields[0]
+		if isVirtualInterface(name) {
+			continue
+		}
+		if isVPN, _ := isVPNInterface(name); isVPN {
+			continue
+		}
+		if bestMetric == -1 || metric < bestMetric {
+			best, bestMetric = name, metric
+		}
+	}
+	return best
+}
+
 func findPrimaryInterface() (net.Interface, string, error) {
 	active, err := getAllActiveInterfaces()
 	if err != nil {
 		return net.Interface{}, "", err
 	}
 
-	// First pass: prioritize wired (non-WiFi, non-virtual) interfaces
+	// Prefer whichever interface holds the preferred default route, so the
+	// reported connection matches where traffic actually goes
+	if routeIface := defaultRouteInterface(); routeIface != "" {
+		for _, iface := range active {
+			if iface.Name != routeIface {
+				continue
+			}
+			if ip := getIPAddress(iface); ip != "" && isConnected(iface.Name) {
+				return iface, ip, nil
+			}
+		}
+	}
+
+	// Fallback first pass: prioritize wired (non-WiFi, non-virtual) interfaces
 	for _, iface := range active {
 		if isWifiInterface(iface.Name) || isVirtualInterface(iface.Name) {
 			continue

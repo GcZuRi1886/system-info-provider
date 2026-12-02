@@ -4,7 +4,7 @@ A small Go daemon that streams system, workspace, Bluetooth, brightness, and med
 
 ## Features
 - Periodic system stats: time, CPU, memory, battery, and network (including Wi-Fi SSID, signal, speeds, and VPN)
-- Workspace updates for Hyprland or Mango WC
+- Workspace updates for Hyprland, niri, or Mango WC
 - Bluetooth adapter + device state via BlueZ (D-Bus)
 - Currently playing media via MPRIS (D-Bus session bus)
 - Output as JSON to stdout or over a Unix socket
@@ -13,7 +13,8 @@ A small Go daemon that streams system, workspace, Bluetooth, brightness, and med
 - Linux (uses `/sys`, BlueZ, and Wayland compositor IPC)
 - Go 1.25+
 - For workspace data:
-  - Hyprland (uses `HYPRLAND_INSTANCE_SIGNATURE` + IPC sockets), or
+  - Hyprland (uses `HYPRLAND_INSTANCE_SIGNATURE` + IPC sockets),
+  - niri (uses the IPC socket from `NIRI_SOCKET`, which niri sets for its session), or
   - Mango WC (requires `mmsg` in PATH)
 
 ## Build
@@ -44,7 +45,7 @@ The program expects a single argument that selects the data stream.
 
 Supported `data_type` values:
 - `system` — periodic system stats
-- `workspace` — compositor workspace state (Hyprland or Mango WC)
+- `workspace` — compositor workspace state (Hyprland, niri, or Mango WC)
 - `hyprland` — legacy alias for `workspace`
 - `bluetooth` — BlueZ adapter + device state
 - `brightness` — current screen brightness level
@@ -170,6 +171,8 @@ In stdout mode, each update overwrites the previous line (carriage return). In s
   }
 }
 ```
+
+On niri, workspaces are per monitor: `current_workspace` and `workspace_list` hold the workspace indices (`idx`) on the focused monitor. The list contains the workspaces that have windows plus the active one, so niri's trailing empty workspace is left out.
 
 ### `bluetooth` payload
 ```json

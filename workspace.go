@@ -22,6 +22,8 @@ func NewWorkspaceProvider() WorkspaceProvider {
 		return NewHyprlandProvider()
 	case CompositorMango:
 		return NewMangoProvider()
+	case CompositorNiri:
+		return NewNiriProvider()
 	default:
 		return nil
 	}
