@@ -6,7 +6,9 @@ A small Go daemon that streams system, workspace, Bluetooth, brightness, and med
 - Periodic system stats: time, CPU, memory, battery, and network (including Wi-Fi SSID, signal, speeds, and VPN)
 - Workspace updates for Hyprland, niri, or Mango WC
 - Bluetooth adapter + device state via BlueZ (D-Bus)
-- Currently playing media via MPRIS (D-Bus session bus)
+- Currently playing media via MPRIS (D-Bus session bus), with remote cover art cached locally
+- WiFi, wired and VPN state from NetworkManager (D-Bus) plus the Tailscale client
+- Commands to act on all of the above: switch workspaces, control playback, set brightness, power off/reboot/suspend, manage WiFi, ethernet and VPN connections
 - Output as JSON to stdout or over a Unix socket
 
 ## Requirements
@@ -50,6 +52,7 @@ Supported `data_type` values:
 - `bluetooth` — BlueZ adapter + device state
 - `brightness` — current screen brightness level
 - `media` — currently playing media (MPRIS)
+- `network` — WiFi, wired and VPN state (NetworkManager + Tailscale)
 - `socket` — start the Unix socket server and broadcast all streams
 
 To view the daemon's logs, use `logs [--follow]` (see [Logs](#logs)).
@@ -84,21 +87,34 @@ SUB WORKSPACE
 SUB BLUETOOTH
 SUB BRIGHTNESS
 SUB MEDIA
+SUB WIFI
+SUB WIRED
+SUB VPN
 ```
 
-The server confirms each subscription with `OK subscribed to <TYPE>` (`HYPRLAND` is accepted as an alias for `WORKSPACE`). For `WORKSPACE`, `BLUETOOTH`, `BRIGHTNESS`, and `MEDIA`, the client then receives an initial state snapshot immediately, followed by live updates as they occur. `SYSTEM` has no snapshot; its first message arrives with the next periodic update (every 3 seconds).
+The server confirms each subscription with `OK subscribed to <TYPE>` (`HYPRLAND` is accepted as an alias for `WORKSPACE`). For `WORKSPACE`, `BLUETOOTH`, `BRIGHTNESS`, `MEDIA`, `WIFI`, `WIRED`, and `VPN`, the client then receives an initial state snapshot immediately, followed by live updates as they occur. `SYSTEM` has no snapshot; its first message arrives with the next periodic update (every 3 seconds).
 
-Clients can also send commands with `CMD <TYPE> <action> [arg]`. Currently only `MEDIA` accepts commands; they act on the same player that the `media` stream reports:
-```
-CMD MEDIA play-pause
-CMD MEDIA play
-CMD MEDIA pause
-CMD MEDIA next
-CMD MEDIA previous
-CMD MEDIA seek 42.5
-```
+Clients can also send commands with `CMD <TYPE> <action> [arg]`. Everything after the action is the argument, so it may contain spaces (SSIDs, connection names):
 
-`seek` takes an absolute position in seconds. The server replies with `OK media <action>` on success or `ERROR <reason>` (e.g. `ERROR no active player`, or when the player's matching `can_*` flag is `false`). Commands don't produce a direct state message; the resulting change arrives through the normal `media` subscription.
+| Command | Effect |
+|---|---|
+| `CMD MEDIA play-pause` / `play` / `pause` / `next` / `previous` | Playback control on the player the `media` stream reports |
+| `CMD MEDIA seek 42.5` | Seek to an absolute position in seconds |
+| `CMD WORKSPACE switch <n>` | Focus workspace `n` as listed in `workspace_list` (Hyprland, niri, Mango) |
+| `CMD BRIGHTNESS set <0-100>` | Set the backlight in percent (through logind, no root needed) |
+| `CMD BRIGHTNESS save` / `restore` | Remember the current backlight value / put it back |
+| `CMD POWER poweroff` / `reboot` / `suspend` | Through logind |
+| `CMD WIFI enable` / `disable` | Switch the WiFi radio |
+| `CMD WIFI scan` | Request a scan; `scanning` is `true` until results arrive |
+| `CMD WIFI connect <ssid>` | Use the saved profile of the SSID, or create one (NetworkManager asks a secret agent for the password) |
+| `CMD WIFI disconnect` | Disconnect every WiFi device |
+| `CMD WIRED autoconnect on` / `off` | Auto-connect for all ethernet profiles; `on` also connects idle ports, `off` disconnects them |
+| `CMD WIRED prefer-wifi on` / `off` | Give ethernet profiles a worse route metric / DNS priority than WiFi (2000 / 200), or the defaults; reapplied without dropping the link |
+| `CMD WIRED connect <iface>` / `disconnect <iface>` | One-off connect/disconnect of an ethernet port |
+| `CMD VPN up <name>` / `down <name>` | NetworkManager VPN profile; `up` runs `vpn-up <name>` when it is on `PATH` (e.g. for an SSO login), otherwise activates the profile directly |
+| `CMD VPN tailscale-up` / `tailscale-down` | `tailscale up --accept-routes=true` / `tailscale down` |
+
+The server replies with `OK <type> <action>` on success or `ERROR <reason>` (e.g. `ERROR no active player`). Commands don't produce a direct state message; the resulting change arrives through the type's subscription. Slow commands (WiFi/VPN connections, Tailscale) only start the work: a later failure shows up in the stream's `error` field, and a command's own error also stays there until the next command of that type succeeds.
 
 ## Logs
 Diagnostic messages go to stderr and are also appended to a log file shared by all running instances:
@@ -167,12 +183,15 @@ In stdout mode, each update overwrites the previous line (carriage return). In s
   "data": {
     "current_workspace": 2,
     "workspace_list": [1, 2, 3],
-    "focused_monitor": "DP-1"
+    "focused_monitor": "DP-1",
+    "compositor": "hyprland"
   }
 }
 ```
 
 On niri, workspaces are per monitor: `current_workspace` and `workspace_list` hold the workspace indices (`idx`) on the focused monitor. The list contains the workspaces that have windows plus the active one, so niri's trailing empty workspace is left out.
+
+`compositor` names the compositor the workspace numbers belong to (`hyprland`, `niri` or `mango`).
 
 ### `bluetooth` payload
 ```json
@@ -218,6 +237,7 @@ On niri, workspaces are per monitor: `current_workspace` and `workspace_list` ho
     "artist": "Artist A, Artist B",
     "album": "Album Name",
     "art_url": "https://i.scdn.co/image/...",
+    "art_path": "/run/user/1000/system-info-provider/art/3f2a...",
     "length": 215.4,
     "position": 42.1,
     "position_updated": 1792419316539,
@@ -230,9 +250,57 @@ On niri, workspaces are per monitor: `current_workspace` and `workspace_list` ho
 }
 ```
 
+`art_path` is a local copy of the art: the file itself for `file://` URLs, a download in `$XDG_RUNTIME_DIR/system-info-provider/art` for remote ones (only the current track's art is kept). It is missing until the download finished; the state is re-sent then.
+
 When no player is available, `active` is `false`, the string fields (`player`, `status`, `title`, ...) and `position_updated` are omitted, and the numeric and `can_*` fields are `0`/`false`.
 
 `length` and `position` are in seconds. Players do not signal position continuously, so `position` is only refreshed on play/pause, track changes, and seeks. `position_updated` is the Unix timestamp (ms) at which it was read; while `status` is `Playing`, clients can compute the current position as `position + (now - position_updated) / 1000`.
+
+### `wifi` payload
+```json
+{
+  "type": "wifi",
+  "data": {
+    "enabled": true,
+    "scanning": false,
+    "networks": [
+      { "ssid": "Home", "signal": 82, "secured": true, "active": true, "saved": true }
+    ],
+    "error": "could not connect to Cafe"
+  }
+}
+```
+Networks are merged per SSID (hidden ones are left out) and sorted active first, then saved, then by signal. `secured` is `false` for open and OWE ("Enhanced Open") networks. `networks` is empty while WiFi is disabled.
+
+### `wired` payload
+```json
+{
+  "type": "wired",
+  "data": {
+    "profiles": [
+      { "uuid": "1575...", "name": "Wired connection 1", "autoconnect": true, "metric": -1 }
+    ],
+    "devices": [
+      { "name": "enp0s31f6", "state": "connected", "connection": "Wired connection 1" }
+    ]
+  }
+}
+```
+`metric` is the profile's `ipv4.route-metric` (`-1` = NetworkManager's default). Device states use nmcli's names: `connected`, `disconnected`, `connecting`, `unavailable`, `unmanaged`, `deactivating`, `failed`.
+
+### `vpn` payload
+```json
+{
+  "type": "vpn",
+  "data": {
+    "connections": [
+      { "name": "Office", "type": "vpn", "active": false, "state": "activating" }
+    ],
+    "tailscale": { "available": true, "running": true, "backend_state": "Running", "busy": false }
+  }
+}
+```
+`connections` holds NetworkManager's `vpn`, `wireguard` and `tun` profiles (except Tailscale's `tailscale0`). `state` is `activated`, `activating` (also while `vpn-up` runs), `deactivating` or `disconnected`. Tailscale is polled every 10 seconds and after each Tailscale command; `busy` is `true` while one runs.
 
 ## Notes
 - Battery info is read from `/sys/class/power_supply/BAT0/uevent`.

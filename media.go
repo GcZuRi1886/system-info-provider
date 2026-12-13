@@ -157,6 +157,8 @@ func listenForMediaChanges(emit func(dataType string, data any)) {
 			}
 			handleMediaSignal(conn, signalMsg, players, owners)
 			lastJSON = emitMediaState(emit, players, lastJSON)
+		case <-mediaRefresh:
+			lastJSON = emitMediaState(emit, players, lastJSON)
 		case cmd := <-mediaCommands:
 			// No emit here: the player's own signals report the resulting state
 			cmd.reply <- handleMediaCommand(conn, players, cmd)
@@ -516,6 +518,7 @@ func buildMediaInfo(p *mprisPlayer) *types.MediaInfo {
 		CanPause:      p.canPause,
 		CanSeek:       p.canSeek,
 	}
+	info.ArtPath = localArtPath(info.ArtURL)
 	if info.Title == "" {
 		// Untagged local files often only provide a URL
 		if u, err := url.Parse(metadataString(p.metadata, "xesam:url")); err == nil && u.Path != "" {

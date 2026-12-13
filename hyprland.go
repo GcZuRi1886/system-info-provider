@@ -174,3 +174,30 @@ func listenHyprlandEventSocket(emit func(dataType string, data any)) {
 	provider := NewHyprlandProvider()
 	provider.Listen(emit)
 }
+
+// SwitchWorkspace focuses workspace n. Lua configs (Hyprland 0.55+) only take
+// Lua dispatch expressions, older configs only the classic syntax, so try both.
+func (h *HyprlandProvider) SwitchWorkspace(n int) error {
+	var lastReply string
+	for _, cmd := range []string{
+		fmt.Sprintf("dispatch hl.dsp.focus({ workspace = %d })", n),
+		fmt.Sprintf("dispatch workspace %d", n),
+	} {
+		out, err := h.sendCommand(cmd)
+		if err != nil {
+			return err
+		}
+		lastReply = strings.TrimSpace(string(out))
+		if lastReply == "ok" {
+			return nil
+		}
+	}
+	return fmt.Errorf("hyprland: %s", firstLine(lastReply))
+}
+
+func firstLine(s string) string {
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		return s[:i]
+	}
+	return s
+}

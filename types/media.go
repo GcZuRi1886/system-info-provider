@@ -9,6 +9,7 @@ type MediaInfo struct {
 	Artist          string  `json:"artist,omitempty"`
 	Album           string  `json:"album,omitempty"`
 	ArtURL          string  `json:"art_url,omitempty"`
+	ArtPath         string  `json:"art_path,omitempty"`         // local copy of the art (downloaded for remote URLs)
 	Length          float64 `json:"length"`                     // in seconds
 	Position        float64 `json:"position"`                   // in seconds, at PositionUpdated
 	PositionUpdated int64   `json:"position_updated,omitempty"` // unix ms when Position was read

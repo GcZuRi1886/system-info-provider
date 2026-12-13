@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"fmt"
 	"log"
 	"os/exec"
 	"strconv"
@@ -161,4 +162,13 @@ func (m *MangoProvider) Listen(emit func(dataType string, data any)) {
 	if err := scanner.Err(); err != nil {
 		log.Printf("Error reading Mango watch output: %v", err)
 	}
+}
+
+// SwitchWorkspace views tag n
+func (m *MangoProvider) SwitchWorkspace(n int) error {
+	out, err := exec.Command("mmsg", "-t", strconv.Itoa(n)).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("mmsg: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

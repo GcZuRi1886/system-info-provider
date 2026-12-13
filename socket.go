@@ -124,27 +124,6 @@ func handleClient(conn net.Conn) {
 	}
 }
 
-// handleCommand runs a "CMD <TYPE> <action> [arg]" line and returns the reply
-func handleCommand(line string) string {
-	fields := strings.Fields(line)
-	if len(fields) < 3 || len(fields) > 4 {
-		return "ERROR usage: CMD <type> <action> [arg]"
-	}
-	target, action, arg := strings.ToUpper(fields[1]), strings.ToLower(fields[2]), ""
-	if len(fields) == 4 {
-		arg = fields[3]
-	}
-
-	switch target {
-	case "MEDIA":
-		if err := sendMediaCommand(action, arg); err != nil {
-			return "ERROR " + err.Error()
-		}
-		return "OK media " + action
-	}
-	return "ERROR unknown command target"
-}
-
 func getInitialStates(conn net.Conn, infoType string) {
 
 	switch infoType {
@@ -158,10 +137,11 @@ func getInitialStates(conn net.Conn, infoType string) {
 		}
 	case "WORKSPACE", "HYPRLAND":
 		// Initial emit of current workspace state (compositor-agnostic)
-		provider := NewWorkspaceProvider()
+		provider := getWorkspaceProvider()
 		if provider != nil {
 			state, err := provider.GetWorkspaceState()
 			if err == nil {
+				state.Compositor = provider.Name()
 				wrapper := types.Wrapper{
 					Type: "workspace",
 					Data: state,
@@ -176,6 +156,14 @@ func getInitialStates(conn net.Conn, infoType string) {
 		msg, err := marshalData(getCachedMediaState())
 		if err == nil {
 			writeToConn(conn, msg)
+		}
+	case "WIFI", "WIRED", "VPN":
+		// Filled by the NetworkManager listener; nothing to send before its first state
+		if wrapper, ok := getCachedState(strings.ToLower(infoType)); ok {
+			msg, err := marshalData(wrapper)
+			if err == nil {
+				writeToConn(conn, msg)
+			}
 		}
 	case "BRIGHTNESS":
 		wrapper, err := getBrightnessState()
@@ -221,23 +209,3 @@ func connectToSocket(socketPath string) (net.Listener, error) {
 
 	return listener, nil
 }
-
-// ---- Your system info loops ----
-func startSystemInfoLoops() {
-	// Example loop: send CPU info
-	go func() {
-		for {
-			cpuData := "CPU: 14%\n"
-			broadcast("CPU", cpuData)
-		}
-	}()
-
-	// Example loop: send memory info
-	go func() {
-		for {
-			memData := "MEMORY: 2.3GB used\n"
-			broadcast("MEMORY", memData)
-		}
-	}()
-}
-

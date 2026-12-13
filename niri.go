@@ -271,3 +271,33 @@ func (n *NiriProvider) Listen(emit func(dataType string, data any)) {
 		log.Printf("Error reading niri event stream: %v", err)
 	}
 }
+
+// SwitchWorkspace focuses workspace index n on the focused monitor
+func (n *NiriProvider) SwitchWorkspace(idx int) error {
+	conn, err := n.dial()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	req := map[string]any{
+		"Action": map[string]any{
+			"FocusWorkspace": map[string]any{
+				"reference": map[string]any{"Index": idx},
+			},
+		},
+	}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	if _, err := conn.Write(append(payload, '\n')); err != nil {
+		return fmt.Errorf("error writing niri request: %v", err)
+	}
+	scanner := newNiriScanner(conn)
+	if !scanner.Scan() {
+		return fmt.Errorf("niri closed the connection without replying")
+	}
+	_, err = parseNiriReply(scanner.Bytes())
+	return err
+}

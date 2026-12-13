@@ -1,6 +1,8 @@
 package main
 
 import (
+	"sync"
+
 	"github.com/GcZuRi1886/system-info-provider/types"
 )
 
@@ -12,6 +14,23 @@ type WorkspaceProvider interface {
 	Listen(emit func(dataType string, data any))
 	// Name returns the compositor name
 	Name() string
+	// SwitchWorkspace focuses workspace n (as reported in workspace_list)
+	SwitchWorkspace(n int) error
+}
+
+var (
+	workspaceProviderOnce sync.Once
+	workspaceProvider     WorkspaceProvider
+)
+
+// getWorkspaceProvider returns the provider of the detected compositor,
+// detected once and shared by the listener, snapshots and commands.
+// It is nil when no supported compositor runs.
+func getWorkspaceProvider() WorkspaceProvider {
+	workspaceProviderOnce.Do(func() {
+		workspaceProvider = NewWorkspaceProvider()
+	})
+	return workspaceProvider
 }
 
 // NewWorkspaceProvider creates a workspace provider for the detected compositor
