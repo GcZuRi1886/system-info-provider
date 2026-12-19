@@ -97,9 +97,11 @@ func handleClient(conn net.Conn) {
 			return
 		}
 
-		cmd := strings.TrimSpace(line)
+		// Only drop the line ending: command arguments (SSIDs, connection
+		// names) may legitimately start or end with spaces
+		cmd := strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
 
-		if cmd == "" {
+		if strings.TrimSpace(cmd) == "" {
 			continue
 		}
 
@@ -107,7 +109,7 @@ func handleClient(conn net.Conn) {
 		parts := strings.SplitN(cmd, " ", 2)
 
 		if len(parts) == 2 && strings.ToUpper(parts[0]) == "SUB" {
-			infoType := strings.ToUpper(parts[1])
+			infoType := strings.ToUpper(strings.TrimSpace(parts[1]))
 			subscribe(conn, infoType)
 			conn.Write([]byte("OK subscribed to " + infoType + "\n"))
 			getInitialStates(conn, infoType)

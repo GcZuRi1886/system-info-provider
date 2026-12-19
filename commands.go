@@ -23,16 +23,12 @@ var commandHandlers = map[string]commandHandler{
 }
 
 // handleCommand runs a "CMD <TYPE> <action> [arg]" line and returns the reply.
-// Everything after the action is the argument, so it may contain spaces
-// (SSIDs, connection names).
+// Everything after the action is the argument, taken verbatim, so it may
+// contain spaces, also leading or trailing ones (SSIDs, connection names).
 func handleCommand(line string) string {
-	parts := strings.SplitN(strings.TrimSpace(line), " ", 4)
-	if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
+	target, action, arg, ok := parseCommand(line)
+	if !ok {
 		return "ERROR usage: CMD <type> <action> [arg]"
-	}
-	target, action, arg := strings.ToUpper(parts[1]), strings.ToLower(parts[2]), ""
-	if len(parts) == 4 {
-		arg = parts[3]
 	}
 
 	handler, ok := commandHandlers[target]
@@ -43,6 +39,21 @@ func handleCommand(line string) string {
 		return "ERROR " + err.Error()
 	}
 	return "OK " + strings.ToLower(target) + " " + action
+}
+
+// parseCommand splits "CMD <TYPE> <action> [arg]". Only the line ending is
+// removed from the argument: an SSID like "Smartnet-25 " must keep its space.
+func parseCommand(line string) (target, action, arg string, ok bool) {
+	line = strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
+	parts := strings.SplitN(line, " ", 4)
+	if len(parts) < 3 || parts[1] == "" || parts[2] == "" {
+		return "", "", "", false
+	}
+	target, action = strings.ToUpper(parts[1]), strings.ToLower(parts[2])
+	if len(parts) == 4 {
+		arg = parts[3]
+	}
+	return target, action, arg, true
 }
 
 func requireNoArg(action, arg string) error {
