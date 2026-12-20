@@ -78,7 +78,7 @@ The socket server listens on:
 $XDG_RUNTIME_DIR/system-info-provider.sock
 ```
 
-Typically this resolves to `/run/user/$UID/system-info-provider.sock`.
+Typically this resolves to `/run/user/$UID/system-info-provider.sock`. The socket is owner-only (mode `0600`) and connections from other users are rejected, since clients can power off the machine and change the network. If another instance is already listening on the path, the server refuses to start instead of taking the socket over.
 
 Clients can subscribe by sending lines like:
 ```
@@ -92,7 +92,9 @@ SUB WIRED
 SUB VPN
 ```
 
-The server confirms each subscription with `OK subscribed to <TYPE>` (`HYPRLAND` is accepted as an alias for `WORKSPACE`). For `WORKSPACE`, `BLUETOOTH`, `BRIGHTNESS`, `MEDIA`, `WIFI`, `WIRED`, and `VPN`, the client then receives an initial state snapshot immediately, followed by live updates as they occur. `SYSTEM` has no snapshot; its first message arrives with the next periodic update (every 3 seconds).
+The server confirms each subscription with `OK subscribed to <TYPE>` (`HYPRLAND` is accepted as an alias for `WORKSPACE`), or replies `ERROR unknown subscription type`. For `WORKSPACE`, `BLUETOOTH`, `BRIGHTNESS`, `MEDIA`, `WIFI`, `WIRED`, and `VPN`, the client then receives an initial state snapshot immediately, followed by live updates as they occur. `SYSTEM` has no snapshot; its first message arrives with the next periodic update (every 3 seconds).
+
+A client has to keep reading: one that falls 256 messages behind, or whose socket stays blocked for 10 seconds, is disconnected so it cannot hold up the others. Request lines are limited to 64 KiB; a longer one gets `ERROR line too long` and the connection is closed.
 
 Clients can also send commands with `CMD <TYPE> <action> [arg]`. Everything after the action is the argument, so it may contain spaces (SSIDs, connection names):
 
@@ -122,7 +124,7 @@ Diagnostic messages go to stderr and are also appended to a log file shared by a
 $XDG_STATE_HOME/system-info-provider/system-info-provider.log
 ```
 
-Typically this resolves to `~/.local/state/system-info-provider/system-info-provider.log`. Each line is tagged with the mode of the process that wrote it, e.g. `[socket]`. When the file grows past 5 MB, it is moved to `system-info-provider.log.1` the next time an instance starts.
+Typically this resolves to `~/.local/state/system-info-provider/system-info-provider.log`. The log is only readable by its owner, since it names networks, VPNs and devices; `logs` replaces control characters so logged text cannot send escape sequences to the terminal. Each line is tagged with the mode of the process that wrote it, e.g. `[socket]`. When the file grows past 5 MB, it is moved to `system-info-provider.log.1` the next time an instance starts.
 
 Print the log, or keep streaming new lines from running processes (like `tail -f`; stop with Ctrl+C):
 ```bash
@@ -250,7 +252,7 @@ On niri, workspaces are per monitor: `current_workspace` and `workspace_list` ho
 }
 ```
 
-`art_path` is a local copy of the art: the file itself for `file://` URLs, a download in `$XDG_RUNTIME_DIR/system-info-provider/art` for remote ones (only the current track's art is kept). It is missing until the download finished; the state is re-sent then.
+`art_path` is a local copy of the art: the file itself for `file://` URLs, a download in `$XDG_RUNTIME_DIR/system-info-provider/art` (or `~/.cache/system-info-provider/art` without `XDG_RUNTIME_DIR`) for remote ones (only the current track's art is kept). Since any program on the session bus can register a player, only files whose content is an image are reported, and downloads over 20 MB are discarded. It is missing until the download finished; the state is re-sent then.
 
 When no player is available, `active` is `false`, the string fields (`player`, `status`, `title`, ...) and `position_updated` are omitted, and the numeric and `can_*` fields are `0`/`false`.
 

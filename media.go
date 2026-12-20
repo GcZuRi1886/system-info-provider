@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/url"
 	"path"
 	"sort"
@@ -25,6 +26,8 @@ const (
 	mprisPlayerIface = "org.mpris.MediaPlayer2.Player"
 	mprisCallTimeout = 2 * time.Second
 	mprisNoTrack     = dbus.ObjectPath("/org/mpris/MediaPlayer2/TrackList/NoTrack")
+	// Largest seek target that still fits in int64 microseconds (~292,000 years)
+	maxSeekSeconds = math.MaxInt64 / 1e6 / 2
 
 	kdeconnectService     = "org.kde.kdeconnect"
 	kdeconnectDaemonPath  = dbus.ObjectPath("/modules/kdeconnect")
@@ -192,7 +195,8 @@ func handleMediaCommand(conn *dbus.Conn, players map[string]*mprisPlayer, cmd me
 		method, supported = "Previous", p.canGoPrevious
 	case "seek":
 		seconds, err := strconv.ParseFloat(cmd.arg, 64)
-		if err != nil || seconds < 0 {
+		// Rejects NaN and Inf, and positions that overflow int64 microseconds
+		if err != nil || !(seconds >= 0 && seconds <= maxSeekSeconds) {
 			return fmt.Errorf("invalid seek position %q", cmd.arg)
 		}
 		supported = p.canSeek

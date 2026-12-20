@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -32,11 +34,61 @@ var artCache = struct {
 var mediaRefresh = make(chan struct{}, 1)
 
 func artCacheDir() string {
-	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
-	if runtimeDir == "" {
-		runtimeDir = os.TempDir()
+	base := os.Getenv("XDG_RUNTIME_DIR")
+	if base == "" {
+		// Not the shared /tmp, where another user could plant the directory
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return ""
+		}
+		base = cache
 	}
-	return filepath.Join(runtimeDir, "system-info-provider", "art")
+	return filepath.Join(base, "system-info-provider", "art")
+}
+
+// ensurePrivateDir creates dir (mode 0700) and makes sure it is a real
+// directory owned by this user, not a symlink or someone else's directory
+func ensurePrivateDir(dir string) error {
+	if dir == "" {
+		return errors.New("no directory for the art cache")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !info.IsDir() || !ok || st.Uid != uint32(os.Getuid()) {
+		return fmt.Errorf("%s is not a directory owned by this user", dir)
+	}
+	if info.Mode().Perm() != 0o700 {
+		return os.Chmod(dir, 0o700)
+	}
+	return nil
+}
+
+// isImageFile reports whether path is a regular file whose content looks like
+// an image. Players set the art URL, so without this check any program on the
+// session bus could point clients at an arbitrary file, like a private key.
+func isImageFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	head := make([]byte, 512)
+	n, _ := io.ReadFull(f, head)
+	return isImageData(head[:n])
+}
+
+func isImageData(head []byte) bool {
+	return strings.HasPrefix(http.DetectContentType(head), "image/")
 }
 
 func artCachePath(artURL string) string {
@@ -54,12 +106,21 @@ func localArtPath(artURL string) string {
 	}
 	switch u.Scheme {
 	case "file":
+		if u.Host != "" && u.Host != "localhost" {
+			return ""
+		}
+		if !isImageFile(u.Path) {
+			return ""
+		}
 		return u.Path
 	case "http", "https":
 	default:
 		return ""
 	}
 
+	if artCacheDir() == "" {
+		return ""
+	}
 	path := artCachePath(artURL)
 	if _, err := os.Stat(path); err == nil {
 		return path
@@ -94,7 +155,7 @@ func downloadArt(artURL, path string) {
 
 func fetchArt(artURL, path string) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := ensurePrivateDir(dir); err != nil {
 		return err
 	}
 
@@ -113,12 +174,20 @@ func fetchArt(artURL, path string) error {
 		return err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := io.Copy(tmp, io.LimitReader(resp.Body, artMaxBytes)); err != nil {
+	// One byte past the limit tells a too large file from one that fits
+	n, err := io.Copy(tmp, io.LimitReader(resp.Body, artMaxBytes+1))
+	if err != nil {
 		tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if n > artMaxBytes {
+		return fmt.Errorf("%s: larger than %d bytes", artURL, artMaxBytes)
+	}
+	if !isImageFile(tmp.Name()) {
+		return fmt.Errorf("%s: not an image", artURL)
 	}
 
 	// Drop the previous track's art, then move the new one in place

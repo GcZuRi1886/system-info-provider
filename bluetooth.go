@@ -1,84 +1,64 @@
 package main
 
 import (
+	"fmt"
 	"log"
-	"os"
-	"os/signal"
-	"sync"
-	"syscall"
 
 	"github.com/GcZuRi1886/system-info-provider/types"
 	"github.com/godbus/dbus/v5"
 )
 
-var BluetoothConnection struct {
-	Conn *dbus.Conn
-	sync.Mutex
-}
-
-func initBluetoothDataWrapper() types.Wrapper {
-	var bluetoothDataWrapper types.Wrapper
-	bluetoothDataWrapper.Type = "bluetooth"
-
-	bluetoothDataWrapper.Data = &types.BluetoothInfo{
-		Devices: make(map[string]*types.BluetoothDevice),
-	}
-	return bluetoothDataWrapper
-}
-
 func listenForBluetoothChanges(emit func(dataType string, data any)) {
-	conn, err := dbus.SystemBus()
+	// Own connection: signals on a shared one would reach other listeners too
+	conn, err := dbus.ConnectSystemBus()
 	if err != nil {
-		log.Fatalf("Failed to connect to system bus: %v", err)
+		log.Printf("Bluetooth: failed to connect to system bus: %v", err)
+		return
 	}
-	BluetoothConnection.Conn = conn
-	
-	var bluetoothDataWrapper = initBluetoothDataWrapper()
+	defer conn.Close()
 
-	// Initial state
-	loadInitialBluezState(bluetoothDataWrapper.Data.(*types.BluetoothInfo))
-	emit(bluetoothDataWrapper.Type, bluetoothDataWrapper)
-
-	BluetoothConnection.Lock()
-	defer BluetoothConnection.Unlock()
-	// Add a signal match rule for BlueZ Property changes
+	// Subscribe before loading the state so no change in between is missed
 	rule := "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged'"
-	call := BluetoothConnection.Conn.BusObject().Call("org.freedesktop.DBus.AddMatch", 0, rule)
-	if call.Err != nil {
-		log.Fatalf("Failed to add D-Bus match: %v", call.Err)
+	if call := conn.BusObject().Call("org.freedesktop.DBus.AddMatch", 0, rule); call.Err != nil {
+		log.Printf("Bluetooth: failed to add D-Bus match: %v", call.Err)
+		return
 	}
-
-	// Channel to receive D-Bus signals
 	c := make(chan *dbus.Signal, 10)
-	BluetoothConnection.Conn.Signal(c)
-	BluetoothConnection.Unlock()
+	conn.Signal(c)
 
-	// Handle system interrupts to exit cleanly
-	sigc := make(chan os.Signal, 1)
-	signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM)
-
-	for {
-		select {
-		case sig := <-sigc:
-			log.Printf("Exiting on signal: %v", sig)
-			return
-		case signalMsg := <-c:
-			handleSignal(signalMsg, bluetoothDataWrapper.Data.(*types.BluetoothInfo))
-			emit(bluetoothDataWrapper.Type, bluetoothDataWrapper)
-		}
+	info := &types.BluetoothInfo{Devices: make(map[string]*types.BluetoothDevice)}
+	if err := loadInitialBluezState(conn, info); err != nil {
+		log.Printf("Bluetooth: %v", err)
+		return
 	}
+	emitIfChanged(emit, "bluetooth", copyBluetoothInfo(info))
+
+	for signalMsg := range c {
+		handleSignal(signalMsg, info)
+		emitIfChanged(emit, "bluetooth", copyBluetoothInfo(info))
+	}
+	log.Println("Bluetooth: signal channel closed")
+}
+
+// copyBluetoothInfo returns a deep copy: the emitted state is cached and read
+// by other goroutines while the listener keeps updating its own copy
+func copyBluetoothInfo(info *types.BluetoothInfo) *types.BluetoothInfo {
+	out := &types.BluetoothInfo{Powered: info.Powered, Devices: make(map[string]*types.BluetoothDevice, len(info.Devices))}
+	for path, dev := range info.Devices {
+		d := *dev
+		out.Devices[path] = &d
+	}
+	return out
 }
 
 // Load initial device + adapter state
-func loadInitialBluezState(info *types.BluetoothInfo) {
-	BluetoothConnection.Lock()
-	defer BluetoothConnection.Unlock()
-	obj := BluetoothConnection.Conn.Object("org.bluez", dbus.ObjectPath("/"))
+func loadInitialBluezState(conn *dbus.Conn, info *types.BluetoothInfo) error {
+	obj := conn.Object("org.bluez", dbus.ObjectPath("/"))
 	var managed map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 
 	err := obj.Call("org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&managed)
 	if err != nil {
-		log.Fatalf("Failed to get managed objects: %v", err)
+		return fmt.Errorf("failed to get managed objects: %w", err)
 	}
 
 	for path, ifaces := range managed {
@@ -99,6 +79,7 @@ func loadInitialBluezState(info *types.BluetoothInfo) {
 			info.Devices[devPath] = d
 		}
 	}
+	return nil
 }
 
 // Handle BlueZ property change events
@@ -168,4 +149,3 @@ func parseAdapterFromPath(path string) string {
 	}
 	return ""
 }
-
