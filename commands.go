@@ -94,7 +94,8 @@ func handleBrightnessCommand(action, arg string) error {
 	switch action {
 	case "set":
 		pct, err := strconv.ParseFloat(strings.TrimSuffix(arg, "%"), 64)
-		if err != nil || pct < 0 || pct > 100 {
+		// Written so NaN fails too: every comparison with NaN is false
+		if err != nil || !(pct >= 0 && pct <= 100) {
 			return fmt.Errorf("invalid brightness %q (expected 0-100)", arg)
 		}
 		return setBrightnessPercent(pct)

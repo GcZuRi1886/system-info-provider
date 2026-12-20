@@ -92,7 +92,9 @@ SUB WIRED
 SUB VPN
 ```
 
-The server confirms each subscription with `OK subscribed to <TYPE>` (`HYPRLAND` is accepted as an alias for `WORKSPACE`). For `WORKSPACE`, `BLUETOOTH`, `BRIGHTNESS`, `MEDIA`, `WIFI`, `WIRED`, and `VPN`, the client then receives an initial state snapshot immediately, followed by live updates as they occur. `SYSTEM` has no snapshot; its first message arrives with the next periodic update (every 3 seconds).
+The server confirms each subscription with `OK subscribed to <TYPE>` (`HYPRLAND` is accepted as an alias for `WORKSPACE`), or replies `ERROR unknown subscription type`. For `WORKSPACE`, `BLUETOOTH`, `BRIGHTNESS`, `MEDIA`, `WIFI`, `WIRED`, and `VPN`, the client then receives an initial state snapshot immediately, followed by live updates as they occur. `SYSTEM` has no snapshot; its first message arrives with the next periodic update (every 3 seconds).
+
+A client has to keep reading: one that falls 256 messages behind, or whose socket stays blocked for 10 seconds, is disconnected so it cannot hold up the others. Request lines are limited to 64 KiB; a longer one gets `ERROR line too long` and the connection is closed.
 
 Clients can also send commands with `CMD <TYPE> <action> [arg]`. Everything after the action is the argument, so it may contain spaces (SSIDs, connection names):
 

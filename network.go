@@ -83,6 +83,10 @@ func getWifiDetails(ifaceName string) (string, int, error) {
 		return "", 0, fmt.Errorf("get station info: %w", err)
 	}
 
+	// Empty while (re)associating, e.g. during a roam or disconnect
+	if len(stas) == 0 {
+		return bss.SSID, 0, nil
+	}
 	signalDBm := stas[0].Signal
 
 	signalPercent := dbmToPercent(signalDBm)

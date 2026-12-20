@@ -3,21 +3,100 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/GcZuRi1886/system-info-provider/types"
 )
 
+const (
+	// Longest request line a client may send
+	maxClientLineSize = 64 * 1024
+	// Messages queued for a client that is not reading; past this it is dropped
+	clientQueueSize = 256
+	// A single write that takes longer than this drops the client
+	clientWriteTimeout = 10 * time.Second
+)
+
+// Types a client can subscribe to, mapped to the stream they receive
+var subscriptionTypes = map[string]string{
+	"SYSTEM":     "SYSTEM",
+	"WORKSPACE":  "WORKSPACE",
+	"HYPRLAND":   "WORKSPACE", // legacy alias
+	"BLUETOOTH":  "BLUETOOTH",
+	"BRIGHTNESS": "BRIGHTNESS",
+	"MEDIA":      "MEDIA",
+	"WIFI":       "WIFI",
+	"WIRED":      "WIRED",
+	"VPN":        "VPN",
+}
+
+// client is one socket connection. Messages go through a queue drained by its
+// own writer goroutine, so a client that stops reading never blocks the
+// streams: once its queue is full it is disconnected.
+type client struct {
+	conn      net.Conn
+	out       chan string
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func newClient(conn net.Conn) *client {
+	c := &client{conn: conn, out: make(chan string, clientQueueSize), done: make(chan struct{})}
+	go c.writeLoop()
+	return c
+}
+
+func (c *client) writeLoop() {
+	for {
+		select {
+		case <-c.done:
+			return
+		case msg := <-c.out:
+			c.conn.SetWriteDeadline(time.Now().Add(clientWriteTimeout))
+			if _, err := c.conn.Write([]byte(msg)); err != nil {
+				log.Printf("Write error: %v", err)
+				c.close()
+				return
+			}
+		}
+	}
+}
+
+// send queues msg without blocking; a client whose queue is full is dropped
+func (c *client) send(msg string) {
+	select {
+	case <-c.done:
+		return
+	default:
+	}
+	select {
+	case c.out <- msg:
+	default:
+		log.Println("Client not reading, disconnecting it")
+		c.close()
+	}
+}
+
+func (c *client) close() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		removeClientFromAllTypes(c)
+		c.conn.Close()
+	})
+}
+
 // Groups of clients subscribed to each info type
 var subscribers = struct {
 	sync.RWMutex
-	m map[string]map[net.Conn]bool // type → set of connections
-}{m: make(map[string]map[net.Conn]bool)}
+	m map[string]map[*client]bool // type → set of clients
+}{m: make(map[string]map[*client]bool)}
 
 // Broadcast message of a specific type to all subscribers of that type
 func broadcast(infoType string, data any) {
@@ -27,17 +106,15 @@ func broadcast(infoType string, data any) {
 		return
 	}
 
-	// Copy the connections so the lock is released before writing:
-	// writeToConn takes the write lock when it removes a broken client
 	subscribers.RLock()
-	conns := make([]net.Conn, 0, len(subscribers.m[strings.ToUpper(infoType)]))
+	clients := make([]*client, 0, len(subscribers.m[strings.ToUpper(infoType)]))
 	for c := range subscribers.m[strings.ToUpper(infoType)] {
-		conns = append(conns, c)
+		clients = append(clients, c)
 	}
 	subscribers.RUnlock()
 
-	for _, c := range conns {
-		writeToConn(c, msg)
+	for _, c := range clients {
+		c.send(msg)
 	}
 }
 
@@ -49,57 +126,46 @@ func marshalData(data any) (string, error) {
 	return string(msgBytes) + "\n", nil
 }
 
-func writeToConn(c net.Conn, msg string) {
-	_, err := c.Write([]byte(msg))
-	if err != nil {
-		log.Printf("Write error: %v", err)
-		removeClientFromAllTypes(c)
-		c.Close()
-	}
-}
-
 // Subscribe a client to a data type
-func subscribe(c net.Conn, infoType string) {
+func subscribe(c *client, infoType string) {
 	subscribers.Lock()
 	defer subscribers.Unlock()
 
 	if subscribers.m[infoType] == nil {
-		subscribers.m[infoType] = make(map[net.Conn]bool)
+		subscribers.m[infoType] = make(map[*client]bool)
 	}
-	
+
 	log.Println("Subscribing client to", infoType)
 
 	subscribers.m[infoType][c] = true
 }
 
 // Remove client from all subscription lists
-func removeClientFromAllTypes(c net.Conn) {
+func removeClientFromAllTypes(c *client) {
 	subscribers.Lock()
 	defer subscribers.Unlock()
 
-	for _, conns := range subscribers.m {
-		delete(conns, c)
+	for infoType, clients := range subscribers.m {
+		delete(clients, c)
+		if len(clients) == 0 {
+			delete(subscribers.m, infoType)
+		}
 	}
 }
 
 // Handle an individual client session
 func handleClient(conn net.Conn) {
-	defer conn.Close()
-	conn.Write([]byte("Welcome to the system info socket server!\n"))
+	c := newClient(conn)
+	defer c.close()
+	c.send("Welcome to the system info socket server!\n")
 
-	reader := bufio.NewReader(conn)
+	scanner := bufio.NewScanner(conn)
+	scanner.Buffer(make([]byte, 0, 4096), maxClientLineSize)
 
-	for {
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			log.Println("Client disconnected")
-			removeClientFromAllTypes(conn)
-			return
-		}
-
+	for scanner.Scan() {
 		// Only drop the line ending: command arguments (SSIDs, connection
 		// names) may legitimately start or end with spaces
-		cmd := strings.TrimLeft(strings.TrimRight(line, "\r\n"), " \t")
+		cmd := strings.TrimLeft(strings.TrimRight(scanner.Text(), "\r\n"), " \t")
 
 		if strings.TrimSpace(cmd) == "" {
 			continue
@@ -109,35 +175,39 @@ func handleClient(conn net.Conn) {
 		parts := strings.SplitN(cmd, " ", 2)
 
 		if len(parts) == 2 && strings.ToUpper(parts[0]) == "SUB" {
-			infoType := strings.ToUpper(strings.TrimSpace(parts[1]))
-			subscribe(conn, infoType)
-			conn.Write([]byte("OK subscribed to " + infoType + "\n"))
-			getInitialStates(conn, infoType)
+			requested := strings.ToUpper(strings.TrimSpace(parts[1]))
+			infoType, ok := subscriptionTypes[requested]
+			if !ok {
+				c.send("ERROR unknown subscription type\n")
+				continue
+			}
+			subscribe(c, infoType)
+			c.send("OK subscribed to " + requested + "\n")
+			getInitialStates(c, infoType)
 			continue
 		}
 
 		// Example: "CMD MEDIA play-pause" or "CMD MEDIA seek 42.5"
 		if strings.ToUpper(parts[0]) == "CMD" {
-			conn.Write([]byte(handleCommand(cmd) + "\n"))
+			c.send(handleCommand(cmd) + "\n")
 			continue
 		}
 
-		conn.Write([]byte("ERROR unknown command\n"))
+		c.send("ERROR unknown command\n")
 	}
+
+	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
+		log.Println("Client sent an over-long line, disconnecting it")
+		c.conn.SetWriteDeadline(time.Now().Add(time.Second))
+		c.conn.Write([]byte("ERROR line too long\n"))
+	}
+	log.Println("Client disconnected")
 }
 
-func getInitialStates(conn net.Conn, infoType string) {
+func getInitialStates(c *client, infoType string) {
 
 	switch infoType {
-	case "BLUETOOTH":
-		// Initial emit of current bluetooth state
-		var bluetoothDataWrapper = initBluetoothDataWrapper()
-		loadInitialBluezState(bluetoothDataWrapper.Data.(*types.BluetoothInfo))
-		msg, err := marshalData(bluetoothDataWrapper)
-		if err == nil {
-			writeToConn(conn, msg)
-		}
-	case "WORKSPACE", "HYPRLAND":
+	case "WORKSPACE":
 		// Initial emit of current workspace state (compositor-agnostic)
 		provider := getWorkspaceProvider()
 		if provider != nil {
@@ -150,21 +220,21 @@ func getInitialStates(conn net.Conn, infoType string) {
 				}
 				msg, err := marshalData(wrapper)
 				if err == nil {
-					writeToConn(conn, msg)
+					c.send(msg)
 				}
 			}
 		}
 	case "MEDIA":
 		msg, err := marshalData(getCachedMediaState())
 		if err == nil {
-			writeToConn(conn, msg)
+			c.send(msg)
 		}
-	case "WIFI", "WIRED", "VPN":
-		// Filled by the NetworkManager listener; nothing to send before its first state
+	case "BLUETOOTH", "WIFI", "WIRED", "VPN":
+		// Filled by the listeners; nothing to send before their first state
 		if wrapper, ok := getCachedState(strings.ToLower(infoType)); ok {
 			msg, err := marshalData(wrapper)
 			if err == nil {
-				writeToConn(conn, msg)
+				c.send(msg)
 			}
 		}
 	case "BRIGHTNESS":
@@ -172,7 +242,7 @@ func getInitialStates(conn net.Conn, infoType string) {
 		if err == nil {
 			msg, err := marshalData(wrapper)
 			if err == nil {
-				writeToConn(conn, msg)
+				c.send(msg)
 			}
 		}
 	}
@@ -197,12 +267,21 @@ func connectToSocket(socketPath string) (net.Listener, error) {
 
 	// Accept clients
 	go func() {
+		var backoff time.Duration
 		for {
 			conn, err := listener.Accept()
 			if err != nil {
-				log.Printf("Accept error: %v", err)
+				if errors.Is(err, net.ErrClosed) {
+					return
+				}
+				// E.g. out of file descriptors: retrying at once would spin
+				// and flood the log
+				backoff = min(max(2*backoff, 50*time.Millisecond), time.Second)
+				log.Printf("Accept error: %v (retrying in %v)", err, backoff)
+				time.Sleep(backoff)
 				continue
 			}
+			backoff = 0
 
 			log.Println("Client connected")
 			go handleClient(conn)
