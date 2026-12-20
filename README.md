@@ -78,7 +78,7 @@ The socket server listens on:
 $XDG_RUNTIME_DIR/system-info-provider.sock
 ```
 
-Typically this resolves to `/run/user/$UID/system-info-provider.sock`.
+Typically this resolves to `/run/user/$UID/system-info-provider.sock`. The socket is owner-only (mode `0600`) and connections from other users are rejected, since clients can power off the machine and change the network. If another instance is already listening on the path, the server refuses to start instead of taking the socket over.
 
 Clients can subscribe by sending lines like:
 ```
@@ -124,7 +124,7 @@ Diagnostic messages go to stderr and are also appended to a log file shared by a
 $XDG_STATE_HOME/system-info-provider/system-info-provider.log
 ```
 
-Typically this resolves to `~/.local/state/system-info-provider/system-info-provider.log`. Each line is tagged with the mode of the process that wrote it, e.g. `[socket]`. When the file grows past 5 MB, it is moved to `system-info-provider.log.1` the next time an instance starts.
+Typically this resolves to `~/.local/state/system-info-provider/system-info-provider.log`. The log is only readable by its owner, since it names networks, VPNs and devices; `logs` replaces control characters so logged text cannot send escape sequences to the terminal. Each line is tagged with the mode of the process that wrote it, e.g. `[socket]`. When the file grows past 5 MB, it is moved to `system-info-provider.log.1` the next time an instance starts.
 
 Print the log, or keep streaming new lines from running processes (like `tail -f`; stop with Ctrl+C):
 ```bash
@@ -252,7 +252,7 @@ On niri, workspaces are per monitor: `current_workspace` and `workspace_list` ho
 }
 ```
 
-`art_path` is a local copy of the art: the file itself for `file://` URLs, a download in `$XDG_RUNTIME_DIR/system-info-provider/art` for remote ones (only the current track's art is kept). It is missing until the download finished; the state is re-sent then.
+`art_path` is a local copy of the art: the file itself for `file://` URLs, a download in `$XDG_RUNTIME_DIR/system-info-provider/art` (or `~/.cache/system-info-provider/art` without `XDG_RUNTIME_DIR`) for remote ones (only the current track's art is kept). Since any program on the session bus can register a player, only files whose content is an image are reported, and downloads over 20 MB are discarded. It is missing until the download finished; the state is re-sent then.
 
 When no player is available, `active` is `false`, the string fields (`player`, `status`, `title`, ...) and `position_updated` are omitted, and the numeric and `can_*` fields are `0`/`false`.
 

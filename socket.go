@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/GcZuRi1886/system-info-provider/types"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -248,19 +249,66 @@ func getInitialStates(c *client, infoType string) {
 	}
 }
 
+// removeStaleSocket deletes a socket file left behind by an instance that is
+// gone. A live instance's socket is left alone, as is anything not a socket.
+func removeStaleSocket(socketPath string) error {
+	info, err := os.Lstat(socketPath)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("%s exists and is not a socket", socketPath)
+	}
+	if conn, err := net.DialTimeout("unix", socketPath, time.Second); err == nil {
+		conn.Close()
+		return fmt.Errorf("another instance is already listening on %s", socketPath)
+	}
+	return os.Remove(socketPath)
+}
+
+// peerUID returns the user id of the process on the other end of conn
+func peerUID(conn net.Conn) (uint32, error) {
+	uc, ok := conn.(*net.UnixConn)
+	if !ok {
+		return 0, errors.New("not a unix socket")
+	}
+	raw, err := uc.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	var cred *unix.Ucred
+	var credErr error
+	if err := raw.Control(func(fd uintptr) {
+		cred, credErr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED)
+	}); err != nil {
+		return 0, err
+	}
+	if credErr != nil {
+		return 0, credErr
+	}
+	return cred.Uid, nil
+}
+
+var ownUID = uint32(os.Getuid())
+
 // connectToSocket creates and listens on the Unix socket
 func connectToSocket(socketPath string) (net.Listener, error) {
-
-	// Remove stale socket file
-	if _, err := os.Stat(socketPath); err == nil {
-		if err := os.Remove(socketPath); err != nil {
-			return nil, fmt.Errorf("failed removing stale socket: %w", err)
-		}
+	if err := removeStaleSocket(socketPath); err != nil {
+		return nil, fmt.Errorf("cannot use socket path: %w", err)
 	}
 
 	listener, err := net.Listen("unix", socketPath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to listen on unix socket: %w", err)
+	}
+	// Clients can power off the machine and change the network: only the
+	// owner may connect, independent of the umask
+	if err := os.Chmod(socketPath, 0o600); err != nil {
+		listener.Close()
+		return nil, fmt.Errorf("failed to restrict socket permissions: %w", err)
 	}
 
 	log.Printf("Server listening on %s", socketPath)
@@ -282,6 +330,14 @@ func connectToSocket(socketPath string) (net.Listener, error) {
 				continue
 			}
 			backoff = 0
+
+			// Second line of defence behind the file mode (root can connect
+			// regardless of it, and is allowed to)
+			if uid, err := peerUID(conn); err != nil || (uid != ownUID && uid != 0) {
+				log.Printf("Rejecting client (uid %d): %v", uid, err)
+				conn.Close()
+				continue
+			}
 
 			log.Println("Client connected")
 			go handleClient(conn)
